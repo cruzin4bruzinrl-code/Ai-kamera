@@ -29,9 +29,12 @@ jobs:
 
       - name: Build AI model
         run: |
-          pip install --quiet torch==2.4.1 --index-url https://download.pytorch.org/whl/cpu
-          pip install --quiet onnx onnxruntime "numpy<2"
-          python tools/export_sr.py app/src/main/assets/sr.onnx
+          set -o pipefail
+          {
+            pip install --quiet torch==2.4.1 --index-url https://download.pytorch.org/whl/cpu
+            pip install --quiet onnx onnxruntime "numpy<2"
+            python tools/export_sr.py app/src/main/assets/sr.onnx
+          } 2>&1 | tee build.log
 
       - name: Build APK
         run: |
