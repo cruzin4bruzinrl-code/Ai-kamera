@@ -37,6 +37,8 @@ class Pipeline(private val onReady: (SurfaceTexture) -> Unit, private val onFram
     private lateinit var detail: Prog
     private lateinit var disp: Prog
     private lateinit var enc: Prog
+    private lateinit var accum: Prog
+    private lateinit var norm: Prog
 
     private var oesTex = 0
     private var st: SurfaceTexture? = null
@@ -93,6 +95,8 @@ class Pipeline(private val onReady: (SurfaceTexture) -> Unit, private val onFram
             detail = Prog(Shaders.VS, Shaders.DETAIL)
             disp = Prog(Shaders.VS, Shaders.DISPLAY)
             enc = Prog(Shaders.VS, Shaders.ENCODE)
+            accum = Prog(Shaders.VS, Shaders.ACCUM)
+            norm = Prog(Shaders.VS, Shaders.NORM)
             val t = IntArray(1)
             GLES30.glGenTextures(1, t, 0)
             oesTex = t[0]
@@ -240,7 +244,7 @@ class Pipeline(private val onReady: (SurfaceTexture) -> Unit, private val onFram
         drawTriangle()
     }
 
-    private fun runDetail(src: Fbo, blur: Fbo, out: Fbo, zoom: Float, flip: Boolean) {
+    private fun runDetail(src: Fbo, blur: Fbo, out: Fbo, zoom: Float, flip: Boolean, sharp: Float = -1f, denoise: Float = -1f) {
         val a = analyzer
         detail.use()
         out.bind()
@@ -249,8 +253,8 @@ class Pipeline(private val onReady: (SurfaceTexture) -> Unit, private val onFram
         detail.f2("uTexel", 1f / src.w, 1f / src.h)
         detail.f2("uBlurTexel", 1f / blur.w, 1f / blur.h)
         detail.f("uOn", ai)
-        detail.f("uSharp", a.sharpFor(zoom) * amt)
-        detail.f("uDenoise", a.denoiseFor(zoom))
+        detail.f("uSharp", (if (sharp >= 0f) sharp else a.sharpFor(zoom)) * amt)
+        detail.f("uDenoise", if (denoise >= 0f) denoise else a.denoiseFor(zoom))
         detail.f("uClarity", a.clarity * amt)
         detail.f("uShadow", a.shadow * amt)
         detail.f("uHigh", a.high * amt)
@@ -418,6 +422,218 @@ class Pipeline(private val onReady: (SurfaceTexture) -> Unit, private val onFram
                 a?.release(); b?.release(); q?.release()
             }
             done(bmp)
+        }
+    }
+
+    // ---- multi-frame photo ---------------------------------------------------------------------
+
+    private fun decodeUpright(jpeg: ByteArray): Bitmap? {
+        val src = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return null
+        val deg = try { ExifInterface(ByteArrayInputStream(jpeg)).rotationDegrees } catch (_: Exception) { 0 }
+        var bmp = if (deg != 0) {
+            val m = Matrix().apply { postRotate(deg.toFloat()) }
+            Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true).also { if (it !== src) src.recycle() }
+        } else src
+        val maxTex = IntArray(1)
+        GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, maxTex, 0)
+        val lim = min(maxTex[0], 4096)
+        if (bmp.width > lim || bmp.height > lim) {
+            val sc = lim.toFloat() / max(bmp.width, bmp.height)
+            val scaled = Bitmap.createScaledBitmap(bmp, (bmp.width * sc).toInt(), (bmp.height * sc).toInt(), true)
+            bmp.recycle(); bmp = scaled
+        }
+        return bmp
+    }
+
+    private fun upload(b: Bitmap): Int {
+        val t = IntArray(1)
+        GLES30.glGenTextures(1, t, 0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, t[0])
+        Fbo.linearClamp(GLES30.GL_TEXTURE_2D)
+        GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, b, 0)
+        return t[0]
+    }
+
+    private class Gray(val w: Int, val h: Int, val v: FloatArray) {
+        fun half(): Gray {
+            val hw = w / 2; val hh = h / 2
+            val o = FloatArray(hw * hh)
+            for (y in 0 until hh) for (x in 0 until hw) {
+                val i = 2 * y * w + 2 * x
+                o[y * hw + x] = 0.25f * (v[i] + v[i + 1] + v[i + w] + v[i + w + 1])
+            }
+            return Gray(hw, hh, o)
+        }
+        fun sharpness(): Float {
+            var s = 0f
+            for (y in 1 until h) for (x in 1 until w) {
+                val i = y * w + x
+                s += abs(v[i] - v[i - 1]) + abs(v[i] - v[i - w])
+            }
+            return s / (w * h)
+        }
+    }
+
+    private fun sad(a: Gray, b: Gray, dx: Int, dy: Int, m: Int): Float {
+        var s = 0f; var n = 0
+        var y = m
+        while (y < a.h - m) {
+            var x = m
+            val ra = y * a.w
+            val rb = (y + dy) * b.w + dx
+            while (x < a.w - m) { s += abs(a.v[ra + x] - b.v[rb + x]); x += 2; n++ }
+            y += 2
+        }
+        return if (n == 0) Float.MAX_VALUE else s / n
+    }
+
+    /** Coarse-to-fine translation search with sub-pixel refinement. Returns dx, dy (in level-0 px), error. */
+    private fun align(ref: Gray, cur: Gray): FloatArray {
+        val r1 = ref.half(); val c1 = cur.half()
+        val r2 = r1.half(); val c2 = c1.half()
+        var bx = 0; var by = 0; var best = Float.MAX_VALUE
+        val R = 16
+        for (dy in -R..R) for (dx in -R..R) {
+            val e = sad(r2, c2, dx, dy, R + 1)
+            if (e < best) { best = e; bx = dx; by = dy }
+        }
+        for ((rg, cg) in listOf(Pair(r1, c1), Pair(ref, cur))) {
+            val cx = bx * 2; val cy = by * 2
+            val m = max(abs(cx), abs(cy)) + 3
+            best = Float.MAX_VALUE
+            for (dy in cy - 2..cy + 2) for (dx in cx - 2..cx + 2) {
+                val e = sad(rg, cg, dx, dy, m)
+                if (e < best) { best = e; bx = dx; by = dy }
+            }
+        }
+        val m = max(abs(bx), abs(by)) + 2
+        fun para(em: Float, e0: Float, ep: Float): Float {
+            val d = em - 2 * e0 + ep
+            return if (d > 1e-6f) (0.5f * (em - ep) / d).coerceIn(-0.5f, 0.5f) else 0f
+        }
+        val e0 = sad(ref, cur, bx, by, m)
+        val fx = para(sad(ref, cur, bx - 1, by, m), e0, sad(ref, cur, bx + 1, by, m))
+        val fy = para(sad(ref, cur, bx, by - 1, m), e0, sad(ref, cur, bx, by + 1, m))
+        return floatArrayOf(bx + fx, by + fy, e0)
+    }
+
+    /**
+     * Multi-frame photo: aligns a handheld burst with sub-pixel precision and merges it into one frame.
+     * Noise averages out and real detail adds up (the small hand shake samples the scene at new positions),
+     * so zoomed shots get genuinely sharper instead of just more contrasty.
+     */
+    fun processBurst(jpegs: List<ByteArray>, zoom: Float, done: (Bitmap?) -> Unit) {
+        if (jpegs.size < 2) { if (jpegs.isEmpty()) done(null) else processPhoto(jpegs[0], zoom, done); return }
+        handler.post {
+            var out: Bitmap? = null
+            val fbos = ArrayList<Fbo>()
+            try {
+                // Pass 1: small grey crops for alignment + sharpness.
+                val grays = ArrayList<Gray>()
+                val sharp = ArrayList<Float>()
+                var w = 0; var h = 0
+                var cw = 0; var ch = 0; var cx = 0; var cy = 0
+                var r = 1f
+                for (j in jpegs) {
+                    val b = decodeUpright(j) ?: continue
+                    if (w == 0) {
+                        w = b.width; h = b.height
+                        cw = (w / zoom).toInt(); ch = (h / zoom).toInt()
+                        cx = (w - cw) / 2; cy = (h - ch) / 2
+                        r = max(1f, max(cw, ch) / 384f)
+                    }
+                    if (b.width != w || b.height != h) { b.recycle(); continue }
+                    val sub = Bitmap.createBitmap(b, cx, cy, cw, ch)
+                    val gw = (cw / r).toInt() and 3.inv(); val gh = (ch / r).toInt() and 3.inv()
+                    val sc = Bitmap.createScaledBitmap(sub, gw, gh, true)
+                    val px = IntArray(gw * gh)
+                    sc.getPixels(px, 0, gw, 0, 0, gw, gh)
+                    val v = FloatArray(px.size) {
+                        val c = px[it]
+                        (0.2126f * ((c shr 16) and 255) + 0.7152f * ((c shr 8) and 255) + 0.0722f * (c and 255)) / 255f
+                    }
+                    if (sc !== sub) sc.recycle()
+                    if (sub !== b) sub.recycle()
+                    b.recycle()
+                    val g = Gray(gw, gh, v)
+                    grays.add(g); sharp.add(g.sharpness())
+                }
+                if (grays.size < 2) throw IllegalStateException("för få bilder")
+                val ref = sharp.indices.maxByOrNull { sharp[it] }!!
+                val maxSharp = sharp[ref]
+                val shifts = arrayOfNulls<FloatArray>(grays.size)
+                shifts[ref] = floatArrayOf(0f, 0f, 0f)
+                val errs = ArrayList<Float>()
+                for (i in grays.indices) if (i != ref) {
+                    val a = align(grays[ref], grays[i])
+                    shifts[i] = a; errs.add(a[2])
+                }
+                val medErr = errs.sorted()[errs.size / 2]
+                val use = grays.indices.filter { i ->
+                    i == ref || (shifts[i]!![2] < medErr * 2.2f + 1e-3f && sharp[i] > maxSharp * 0.6f)
+                }
+
+                // Pass 2: merge on the GPU at full resolution.
+                val acc = Fbo(w, h, half = true).also { fbos.add(it) }
+                if (!acc.complete) throw IllegalStateException("ingen float-buffert")
+                val refBmp = decodeUpright(jpegs[ref])!!
+                val refTex = upload(refBmp); refBmp.recycle()
+                acc.bind()
+                GLES30.glClearColor(0f, 0f, 0f, 0f)
+                GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+                GLES30.glEnable(GLES30.GL_BLEND)
+                GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE)
+                accum.use()
+                for (i in use) {
+                    val tex = if (i == ref) refTex else {
+                        val b = decodeUpright(jpegs[i]) ?: continue
+                        upload(b).also { b.recycle() }
+                    }
+                    acc.bind()
+                    accum.tex("uTex", 0, tex)
+                    accum.tex("uRef", 1, refTex)
+                    accum.f2("uSrc", w.toFloat(), h.toFloat())
+                    accum.f4("uCrop", cx.toFloat(), cy.toFloat(), cw.toFloat(), ch.toFloat())
+                    val sh = shifts[i]!!
+                    accum.f2("uShift", sh[0] * r, sh[1] * r)
+                    accum.f("uRobust", if (i == ref) 0f else 40f)
+                    drawTriangle()
+                    if (tex != refTex) GLES30.glDeleteTextures(1, intArrayOf(tex), 0)
+                }
+                GLES30.glDisable(GLES30.GL_BLEND)
+                GLES30.glDeleteTextures(1, intArrayOf(refTex), 0)
+
+                val merged = Fbo(w, h).also { fbos.add(it) }
+                norm.use(); merged.bind()
+                norm.tex("uTex", 0, acc.tex)
+                drawTriangle()
+                acc.release(); fbos.remove(acc)
+
+                // Colour + gentle detail, same engine as the viewfinder.
+                val ident = FloatArray(16).also { GlMatrix.setIdentityM(it, 0) }
+                val col = Fbo(w, h).also { fbos.add(it) }
+                val keepAi = ai
+                ai = 1f
+                runEnhance(enh2d, merged.tex, false, ident, 0, w, h, 1f, col)
+                merged.release(); fbos.remove(merged)
+                val q = Fbo(max(1, w / 4), max(1, h / 4)).also { fbos.add(it) }
+                runDown(col, q)
+                val fin = Fbo(w, h).also { fbos.add(it) }
+                val frames = use.size
+                runDetail(col, q, fin, totalZoom, flip = true,
+                    sharp = (0.35f + 0.08f * frames).coerceAtMost(0.9f), denoise = 0.05f)
+                ai = keepAi
+                val buf = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
+                GLES30.glReadPixels(0, 0, w, h, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf)
+                buf.position(0)
+                out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(buf) }
+            } catch (e: Throwable) {
+                out = null
+            } finally {
+                GLES30.glDisable(GLES30.GL_BLEND)
+                fbos.forEach { it.release() }
+            }
+            if (out != null) done(out) else processPhoto(jpegs[0], zoom, done)
         }
     }
 

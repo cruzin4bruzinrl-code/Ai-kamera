@@ -73,7 +73,7 @@ class Analyzer {
         tWhite = (p99 + 0.03f).coerceIn(0.82f, 1f)
         val mid = ((p50 - tBlack) / (tWhite - tBlack)).coerceIn(0.05f, 0.95f)
         val g = (ln(0.44f) / ln(mid)).coerceIn(0.78f, 1.22f)
-        tGamma = 1f + (g - 1f) * 0.8f
+        tGamma = 1f + (g - 1f) * 0.45f
         tNight = smooth(0.2f, 0.05f, mean)
 
         val now = System.nanoTime()
@@ -86,20 +86,20 @@ class Analyzer {
         white += (tWhite - white) * k
         gamma += (tGamma - gamma) * k
         night += (tNight - night) * k
-        shadow = 0.55f + 0.35f * night
-        clarity = 0.45f - 0.18f * night
-        vib = 0.30f - 0.10f * night
-        high = 0.5f
+        shadow = 0.3f + 0.3f * night
+        clarity = 0.15f - 0.05f * night
+        vib = 0.06f
+        high = 0.35f
     }
 
     fun sharpFor(totalZoom: Float): Float {
         val z = log2(max(totalZoom, 1f))
-        return ((0.8f + 0.25f * z) * (1f - 0.4f * night)).coerceIn(0f, 1.6f)
+        return ((0.45f + 0.15f * z) * (1f - 0.4f * night)).coerceIn(0f, 1f)
     }
 
     fun denoiseFor(totalZoom: Float): Float {
         val z = (log2(max(totalZoom, 1f)) / 3f).coerceIn(0f, 1f)
-        return (0.18f + 0.6f * night + 0.15f * z).coerceIn(0f, 0.9f)
+        return (0.25f + 0.5f * night + 0.1f * z).coerceIn(0f, 0.85f)
     }
 
     private fun pct(p: Float, count: Int): Float {

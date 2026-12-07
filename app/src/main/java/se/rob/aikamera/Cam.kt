@@ -82,7 +82,7 @@ class Cam(ctx: Context) {
             if (!videoMode) {
                 val jpeg = pick(map.getOutputSizes(ImageFormat.JPEG), 4f / 3f, 4096)
                     ?: map.getOutputSizes(ImageFormat.JPEG).maxByOrNull { it.width * it.height }!!
-                reader = ImageReader.newInstance(jpeg.width, jpeg.height, ImageFormat.JPEG, 2)
+                reader = ImageReader.newInstance(jpeg.width, jpeg.height, ImageFormat.JPEG, 10)
             }
             try {
                 mgr.openCamera(id, exec, object : CameraDevice.StateCallback() {
@@ -201,34 +201,54 @@ class Cam(ctx: Context) {
         }
     }
 
-    fun takePhoto(jpegOrientation: Int, cb: (ByteArray?) -> Unit) {
+    /** Burst of [n] full-resolution frames for multi-frame merging. Calls back once with all frames received. */
+    fun takeBurst(n: Int, jpegOrientation: Int, cb: (List<ByteArray>) -> Unit) {
         handler.post {
             val d = device; val s = session; val r = reader; val p = previewSurface
-            if (d == null || s == null || r == null || p == null) { cb(null); return@post }
+            if (d == null || s == null || r == null || p == null) { cb(emptyList()); return@post }
+            val frames = ArrayList<ByteArray>()
+            var done = false
+            val finish = {
+                if (!done) {
+                    done = true
+                    r.setOnImageAvailableListener(null, null)
+                    cb(ArrayList(frames))
+                }
+            }
             r.setOnImageAvailableListener({ rd ->
-                val img = rd.acquireLatestImage()
-                if (img == null) { cb(null); return@setOnImageAvailableListener }
-                val buf = img.planes[0].buffer
-                val bytes = ByteArray(buf.remaining())
-                buf.get(bytes)
-                img.close()
-                rd.setOnImageAvailableListener(null, null)
-                cb(bytes)
+                while (true) {
+                    val img = try { rd.acquireNextImage() } catch (_: Exception) { null } ?: break
+                    val buf = img.planes[0].buffer
+                    val bytes = ByteArray(buf.remaining())
+                    buf.get(bytes)
+                    img.close()
+                    if (!done) frames.add(bytes)
+                }
+                if (frames.size >= n) finish()
             }, handler)
+            handler.postDelayed({ finish() }, 4000)
             try {
-                val b = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
-                b.addTarget(r.surface)
-                b.addTarget(p)
-                b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-                b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom)
-                b.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
-                b.set(CaptureRequest.JPEG_QUALITY, 98.toByte())
-                b.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)
-                b.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY)
-                s.capture(b.build(), null, handler)
+                val modes = chars?.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
+                val nr = when {
+                    modes?.contains(CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL) == true -> CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL
+                    modes?.contains(CaptureRequest.NOISE_REDUCTION_MODE_FAST) == true -> CaptureRequest.NOISE_REDUCTION_MODE_FAST
+                    else -> null
+                }
+                val reqs = (0 until n).map {
+                    val b = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+                    b.addTarget(r.surface)
+                    b.addTarget(p)
+                    b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                    b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom)
+                    b.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
+                    b.set(CaptureRequest.JPEG_QUALITY, 97.toByte())
+                    if (nr != null) b.set(CaptureRequest.NOISE_REDUCTION_MODE, nr)
+                    b.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST)
+                    b.build()
+                }
+                s.captureBurst(reqs, null, handler)
             } catch (e: Exception) {
-                r.setOnImageAvailableListener(null, null)
-                cb(null)
+                finish()
             }
         }
     }

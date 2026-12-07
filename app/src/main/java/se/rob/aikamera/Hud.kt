@@ -166,6 +166,10 @@ class Hud(ctx: Context) : View(ctx) {
 
     fun setMessage(m: String?) { message = m; invalidate() }
 
+    private var busy = false
+    private var busyT0 = 0L
+    fun setBusy(b: Boolean) { busy = b; busyT0 = SystemClock.uptimeMillis(); invalidate() }
+
     fun flash() { press.snap(0.9f); press.go(1f, 260, EMPH); invalidate() }
 
     /** Device orientation in degrees (OrientationEventListener convention), rounded to 90. */
@@ -217,7 +221,7 @@ class Hud(ctx: Context) : View(ctx) {
         message?.let { drawMessage(c, it) }
 
         publishGlass()
-        if (animating || focusA.v > 0f) postInvalidateOnAnimation()
+        if (animating || focusA.v > 0f || busy) postInvalidateOnAnimation()
         else if (recording) postInvalidateDelayed(250)
     }
 
@@ -376,6 +380,12 @@ class Hud(ctx: Context) : View(ctx) {
         stroke.color = ink; stroke.alpha = 90; stroke.strokeWidth = 1 * dp
         c.drawRoundRect(tr, 14 * dp, 14 * dp, stroke)
         c.restore()
+        if (busy) {
+            val t = (SystemClock.uptimeMillis() - busyT0) / 1000f
+            stroke.color = mint; stroke.alpha = 255; stroke.strokeWidth = 2.5f * dp
+            val rr = 30 * dp
+            c.drawArc(thumbX - rr, shutterY - rr, thumbX + rr, shutterY + rr, t * 300f % 360f, 100f, false, stroke)
+        }
         // flip
         c.save()
         c.rotate(rot.v + flipSpin.v, flipX, shutterY)

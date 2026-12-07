@@ -78,7 +78,6 @@ void main() {
     float sat = mx - mn;
     float skin = smoothstep(0.01, 0.06, c.r - c.g) * smoothstep(0.01, 0.06, c.g - c.b) * (1.0 - smoothstep(0.25, 0.5, sat));
     float v = uVib * (1.0 - sat) * (1.0 - 0.75 * skin);
-    c = mix(c, c * c * (3.0 - 2.0 * c), 0.22);       // gentle global S-curve for depth
     float l = luma(c);
     c = clamp(mix(vec3(l), c, 1.0 + v), 0.0, 1.0);
     o = vec4(mix(raw, c, uOn), 1.0);
@@ -132,7 +131,7 @@ void main() {
     vec3 se = texture(uTex, uv + vec2(t.x, -t.y)).rgb;
 
     // Edge-preserving (bilateral) denoise.
-    float k = 180.0;
+    float k = 900.0;   // only true noise is averaged; real texture is left alone
     vec3 acc = c; float ws = 1.0; float wt;
     wt = exp(-dot(n - c, n - c) * k); acc += n * wt; ws += wt;
     wt = exp(-dot(s - c, s - c) * k); acc += s * wt; ws += wt;
@@ -149,7 +148,7 @@ void main() {
     vec3 mx = max(c, max(max(n, s), max(e, w)));
     vec3 amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, vec3(1e-4)), 0.0, 1.0));
     vec3 hp = c - (n + s + e + w + 0.5 * (ne + sw + nw + se)) / 6.0;
-    vec3 r = d + hp * amp * uSharp * 1.8;
+    vec3 r = d + hp * amp * uSharp;
 
     // Local tone: large-scale luminance from the quarter-res frame.
     vec2 b = uBlurTexel * 1.5;
@@ -160,9 +159,7 @@ void main() {
     float Ln = L + uClarity * (L - B) * (1.0 - abs(2.0 * B - 1.0));
     Ln += uShadow * pow(1.0 - B, 2.5) * 0.30 * smoothstep(0.0, 0.08, L);      // open up shadows
     Ln -= uHigh * smoothstep(0.55, 1.0, B) * max(Ln - 0.42, 0.0) * 0.55;       // recover highlights
-    // medium-scale detail (texture, foliage, hair) from the quarter-res frame
-    vec3 mid = r - bl;
-    r += mid * uClarity * 0.35 * (1.0 - smoothstep(0.15, 0.35, length(mid)));
+
     r *= clamp(Ln / L, 0.5, 2.4);
     o = vec4(mix(c, clamp(r, 0.0, 1.0), uOn), 1.0);
 }
@@ -264,6 +261,61 @@ void main() {
     col = mix(col, vec3(1.0), uFlash * 0.55);
     o = vec4(col, 1.0);
 }
+"""
+
+    /** Burst merge: resample one frame (aligned, sub-pixel) into the output grid; robust weight vs the reference. */
+    const val ACCUM = """#version 300 es
+precision highp float;
+uniform sampler2D uTex;
+uniform sampler2D uRef;
+uniform vec2 uSrc;       // source size px
+uniform vec4 uCrop;      // x, y, w, h (px, top-down)
+uniform vec2 uShift;     // px: where reference content sits in this frame
+uniform float uRobust;   // 0 = reference frame
+in vec2 vUv;
+out vec4 o;
+vec3 cubic(sampler2D t, vec2 sp) {
+    vec2 tp = floor(sp - 0.5) + 0.5;
+    vec2 f = sp - tp;
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    vec2 w3 = f * f * (-0.5 + 0.5 * f);
+    vec2 w12 = w1 + w2;
+    vec2 t0 = (tp - 1.0) / uSrc;
+    vec2 t3 = (tp + 2.0) / uSrc;
+    vec2 t12 = (tp + w2 / w12) / uSrc;
+    vec3 r = texture(t, vec2(t0.x, t0.y)).rgb * w0.x * w0.y
+           + texture(t, vec2(t12.x, t0.y)).rgb * w12.x * w0.y
+           + texture(t, vec2(t3.x, t0.y)).rgb * w3.x * w0.y
+           + texture(t, vec2(t0.x, t12.y)).rgb * w0.x * w12.y
+           + texture(t, vec2(t12.x, t12.y)).rgb * w12.x * w12.y
+           + texture(t, vec2(t3.x, t12.y)).rgb * w3.x * w12.y
+           + texture(t, vec2(t0.x, t3.y)).rgb * w0.x * w3.y
+           + texture(t, vec2(t12.x, t3.y)).rgb * w12.x * w3.y
+           + texture(t, vec2(t3.x, t3.y)).rgb * w3.x * w3.y;
+    return clamp(r, 0.0, 1.0);
+}
+void main() {
+    vec2 q = vec2(vUv.x, 1.0 - vUv.y);
+    vec2 p = uCrop.xy + q * uCrop.zw;
+    vec3 c = cubic(uTex, p + uShift);
+    float w = 1.0;
+    if (uRobust > 0.0) {
+        vec3 r = cubic(uRef, p);
+        vec3 d = c - r;
+        w = exp(-dot(d, d) * uRobust);
+    }
+    o = vec4(c * w, w);
+}
+"""
+
+    const val NORM = """#version 300 es
+precision highp float;
+uniform sampler2D uTex;
+in vec2 vUv;
+out vec4 o;
+void main() { vec4 a = texture(uTex, vUv); o = vec4(a.rgb / max(a.a, 1e-4), 1.0); }
 """
 
     /** Encoder: upright portrait frame -> landscape sensor-native buffer (player rotates by the orientation hint). */

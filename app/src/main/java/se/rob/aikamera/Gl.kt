@@ -117,7 +117,9 @@ class Prog(vs: String, fs: String) {
 }
 
 /** RGBA8 render target. */
-class Fbo(val w: Int, val h: Int) {
+class Fbo(val w: Int, val h: Int, half: Boolean = false) {
+    var complete = false
+        private set
     val tex: Int
     val fb: Int
 
@@ -126,13 +128,15 @@ class Fbo(val w: Int, val h: Int) {
         GLES30.glGenTextures(1, t, 0)
         tex = t[0]
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex)
-        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, w, h, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null)
+        if (half) GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, w, h, 0, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null)
+        else GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, w, h, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null)
         linearClamp(GLES30.GL_TEXTURE_2D)
         val f = IntArray(1)
         GLES30.glGenFramebuffers(1, f, 0)
         fb = f[0]
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fb)
         GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, tex, 0)
+        complete = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) == GLES30.GL_FRAMEBUFFER_COMPLETE
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
     }
 

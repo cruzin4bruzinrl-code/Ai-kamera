@@ -224,18 +224,21 @@ class MainActivity : Activity() {
         pipeline.flashTarget = 1f
         hud.flash()
         val zoom = pipeline.digitalZoom
-        cam.takePhoto(jpegOrientation()) { bytes ->
-            if (bytes == null) {
+        val n = if (pipeline.totalZoom > 1.5f) 8 else 6
+        hud.setBusy(true)
+        cam.takeBurst(n, jpegOrientation()) { frames ->
+            if (frames.isEmpty()) {
                 busy = false
-                runOnUiThread { Toast.makeText(this, "Bilden kunde inte tas", Toast.LENGTH_SHORT).show() }
-                return@takePhoto
+                runOnUiThread { hud.setBusy(false); Toast.makeText(this, "Bilden kunde inte tas", Toast.LENGTH_SHORT).show() }
+                return@takeBurst
             }
-            pipeline.processPhoto(bytes, zoom) { bmp -> Thread {
+            pipeline.processBurst(frames, zoom) { bmp -> Thread {
                 val uri = bmp?.let { Store.saveJpeg(this, it) }
                 val small = bmp?.let { Bitmap.createScaledBitmap(it, 160, max(1, 160 * it.height / it.width), true) }
                 bmp?.recycle()
                 runOnUiThread {
                     busy = false
+                    hud.setBusy(false)
                     if (uri != null) { lastUri = uri; lastIsVideo = false; hud.setThumb(small) }
                     else Toast.makeText(this, "Bilden kunde inte sparas", Toast.LENGTH_SHORT).show()
                 }
