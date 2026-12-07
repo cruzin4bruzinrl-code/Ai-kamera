@@ -78,6 +78,7 @@ void main() {
     float sat = mx - mn;
     float skin = smoothstep(0.01, 0.06, c.r - c.g) * smoothstep(0.01, 0.06, c.g - c.b) * (1.0 - smoothstep(0.25, 0.5, sat));
     float v = uVib * (1.0 - sat) * (1.0 - 0.75 * skin);
+    c = mix(c, c * c * (3.0 - 2.0 * c), 0.22);       // gentle global S-curve for depth
     float l = luma(c);
     c = clamp(mix(vec3(l), c, 1.0 + v), 0.0, 1.0);
     o = vec4(mix(raw, c, uOn), 1.0);
@@ -111,6 +112,7 @@ uniform float uSharp;
 uniform float uDenoise;
 uniform float uClarity;
 uniform float uShadow;
+uniform float uHigh;
 uniform int uFlip;
 in vec2 vUv;
 out vec4 o;
@@ -156,7 +158,11 @@ void main() {
     float B = luma(bl);
     float L = max(luma(r), 1e-3);
     float Ln = L + uClarity * (L - B) * (1.0 - abs(2.0 * B - 1.0));
-    Ln += uShadow * pow(1.0 - B, 3.0) * 0.22 * smoothstep(0.0, 0.08, L);
+    Ln += uShadow * pow(1.0 - B, 2.5) * 0.30 * smoothstep(0.0, 0.08, L);      // open up shadows
+    Ln -= uHigh * smoothstep(0.55, 1.0, B) * max(Ln - 0.42, 0.0) * 0.55;       // recover highlights
+    // medium-scale detail (texture, foliage, hair) from the quarter-res frame
+    vec3 mid = r - bl;
+    r += mid * uClarity * 0.35 * (1.0 - smoothstep(0.15, 0.35, length(mid)));
     r *= clamp(Ln / L, 0.5, 2.4);
     o = vec4(mix(c, clamp(r, 0.0, 1.0), uOn), 1.0);
 }
@@ -167,6 +173,8 @@ void main() {
 precision highp float;
 uniform sampler2D uFrame;
 uniform sampler2D uBlur;     // 1/16-res frame
+uniform sampler2D uRaw;      // untouched frame for split compare
+uniform float uSplit;        // divider x in px, < 0 = off
 uniform vec2 uBlurTexel;
 uniform vec2 uRes;           // display px
 uniform vec4 uFrameRect;     // l, t, r, b in display px (top-left origin)
@@ -208,7 +216,7 @@ vec3 scene(vec2 p) {
     vec2 f = frameUv(p);
     vec3 amb = soft(clamp(f, 0.0, 1.0)) * 0.30;
     if (inside(f) < 0.5) return amb;
-    vec3 c = texture(uFrame, f).rgb;
+    vec3 c = (uSplit >= 0.0 && p.x < uSplit) ? texture(uRaw, f).rgb : texture(uFrame, f).rgb;
     return mix(c, soft(f), uVeil);
 }
 

@@ -37,7 +37,7 @@ class Hud(ctx: Context) : View(ctx) {
         fun flip()
         fun zoom(z: Float)
         fun aiToggle()
-        fun compare(on: Boolean)
+        fun compare(x: Float)
         fun focus(nx: Float, ny: Float)
         fun thumb()
         fun update()
@@ -51,8 +51,10 @@ class Hud(ctx: Context) : View(ctx) {
         private set
     private var recording = false
     private var recStart = 0L
-    var aiOn = true
+    var aiLevel = 1          // 0 av, 1 normal, 2 max
         private set
+    val aiOn get() = aiLevel > 0
+    private var compareX = 0f
     private var comparing = false
     var zoom = 1f
         private set
@@ -156,7 +158,7 @@ class Hud(ctx: Context) : View(ctx) {
         invalidate()
     }
 
-    fun setAi(on: Boolean) { aiOn = on; invalidate() }
+    fun setAiLevel(l: Int) { aiLevel = l; invalidate() }
 
     fun setUpdate(available: Boolean) { updateAvailable = available; updA.go(if (available) 1f else 0f, 420, EMPH); invalidate() }
 
@@ -210,6 +212,7 @@ class Hud(ctx: Context) : View(ctx) {
         drawZoom(c)
         drawDeck(c)
         drawFocus(c)
+        if (comparing) drawSplit(c)
         if (updA.v > 0.01f) drawUpdate(c)
         message?.let { drawMessage(c, it) }
 
@@ -236,8 +239,8 @@ class Hud(ctx: Context) : View(ctx) {
             val s = ((SystemClock.uptimeMillis() - recStart) / 1000).toInt()
             String.format(Locale.ROOT, "%02d:%02d", s / 60, s % 60)
         }
-        comparing -> "Original"
-        aiOn -> if (zoom > 1.05f) "AI  ·  Färg  ·  Skärpa  ·  Zoom" else "AI  ·  Färg  ·  Skärpa"
+        comparing -> "Dra för att jämföra"
+        aiOn -> (if (aiLevel == 2) "AI Max" else "AI") + "  ·  Färg  ·  Skärpa" + if (zoom > 1.05f) "  ·  Zoom" else ""
         else -> "AI av"
     }
 
@@ -424,6 +427,30 @@ class Hud(ctx: Context) : View(ctx) {
         focusA.snap(1f)
     }
 
+    private fun drawSplit(c: Canvas) {
+        val x = compareX
+        val top = max(frame.top, pill.bottom + 8 * dp)
+        val bottom = min(frame.bottom, zoomBar.top - 8 * dp)
+        stroke.color = ink; stroke.alpha = 235; stroke.strokeWidth = 2 * dp
+        stroke.setShadowLayer(6 * dp, 0f, 0f, Color.argb(110, 0, 0, 0))
+        c.drawLine(x, top, x, bottom, stroke)
+        stroke.clearShadowLayer()
+        val cy = (top + bottom) / 2
+        fill.color = ink; fill.alpha = 245
+        c.drawCircle(x, cy, 18 * dp, fill)
+        stroke.color = Color.rgb(16, 20, 24); stroke.alpha = 255; stroke.strokeWidth = 2 * dp
+        path.reset()
+        path.moveTo(x - 4 * dp, cy - 5 * dp); path.lineTo(x - 9 * dp, cy); path.lineTo(x - 4 * dp, cy + 5 * dp)
+        path.moveTo(x + 4 * dp, cy - 5 * dp); path.lineTo(x + 9 * dp, cy); path.lineTo(x + 4 * dp, cy + 5 * dp)
+        c.drawPath(path, stroke)
+        text.textSize = sp(12f)
+        text.letterSpacing = 0.08f
+        val ly = top + 22 * dp
+        if (x - frame.left > 80 * dp) c.drawText("ORIGINAL", x - 48 * dp, ly, text)
+        if (frame.right - x > 60 * dp) c.drawText("AI", x + 30 * dp, ly, text)
+        text.letterSpacing = 0f
+    }
+
     private fun drawMessage(c: Canvas, m: String) {
         text.textSize = sp(15f)
         text.typeface = reg
@@ -445,7 +472,8 @@ class Hud(ctx: Context) : View(ctx) {
     private val longPress = Runnable {
         if (hit == Hit.NONE && !moved && !scaling) {
             comparing = true
-            actions?.compare(true)
+            compareX = downX.coerceIn(frame.left, frame.right)
+            actions?.compare(compareX)
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             invalidate()
         }
@@ -498,6 +526,11 @@ class Hud(ctx: Context) : View(ctx) {
             MotionEvent.ACTION_POINTER_DOWN -> { removeCallbacks(longPress); moved = true }
             MotionEvent.ACTION_MOVE -> {
                 val dx = e.x - downX; val dy = e.y - downY
+                if (comparing) {
+                    compareX = e.x.coerceIn(frame.left, frame.right)
+                    actions?.compare(compareX); invalidate()
+                    return true
+                }
                 if (!moved && hypot(dx, dy) > 12 * dp) { moved = true; removeCallbacks(longPress) }
                 if (hit == Hit.NONE && hitChip != -2 && !scaling && !comparing && !swiped && !recording &&
                     abs(dx) > 72 * dp && abs(dx) > abs(dy) * 1.5f) {
@@ -509,7 +542,7 @@ class Hud(ctx: Context) : View(ctx) {
                 removeCallbacks(longPress)
                 if (hit == Hit.SHUTTER) { press.go(1f, 260, EMPH); invalidate() }
                 if (comparing) {
-                    comparing = false; actions?.compare(false); invalidate()
+                    comparing = false; actions?.compare(-1f); invalidate()
                 } else if (!scaling && !swiped) {
                     val still = hitTest(e.x, e.y) == hit
                     if (hit != Hit.NONE && still) perform(hit)
@@ -519,7 +552,7 @@ class Hud(ctx: Context) : View(ctx) {
             }
             MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(longPress)
-                if (comparing) { comparing = false; actions?.compare(false) }
+                if (comparing) { comparing = false; actions?.compare(-1f) }
                 press.go(1f, 200); hit = Hit.NONE; invalidate()
             }
         }

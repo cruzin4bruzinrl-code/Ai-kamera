@@ -60,6 +60,7 @@ class Pipeline(private val onReady: (SurfaceTexture) -> Unit, private val onFram
     private var fQ: Fbo? = null
     private var fE: Fbo? = null
     private var fS: Fbo? = null
+    private var fR: Fbo? = null
     private val small = ByteBuffer.allocateDirect(SMALL_W * SMALL_H * 4).order(ByteOrder.nativeOrder())
     private var frameNo = 0
 
@@ -73,6 +74,9 @@ class Pipeline(private val onReady: (SurfaceTexture) -> Unit, private val onFram
     @Volatile var glass = FloatArray(0)    // per panel: l, t, r, b, radius, opacity
     @Volatile var veilTarget = 0f
     @Volatile var flashTarget = 0f
+    @Volatile var amount = 1f          // AI strength: 1 normal, 1.6 max
+    @Volatile var splitX = -1f         // split compare divider (display px)
+    private var amt = 1f
     private var ai = 1f
     private var veil = 1f
     private var flash = 0f
@@ -143,6 +147,7 @@ class Pipeline(private val onReady: (SurfaceTexture) -> Unit, private val onFram
         framesSinceStream++
         if (framesSinceStream == 4) veilTarget = 0f
 
+        amt += (amount - amt) * 0.2f
         ai += (aiTarget - ai) * 0.22f
         if (abs(aiTarget - ai) < 0.003f) ai = aiTarget
 
@@ -154,6 +159,12 @@ class Pipeline(private val onReady: (SurfaceTexture) -> Unit, private val onFram
         runDown(fA!!, fQ!!)
         runDown(fQ!!, fE!!)
         runDetail(fA!!, fQ!!, fB!!, totalZoom, flip = false)
+        if (splitX >= 0f) {
+            if (fR == null) fR = Fbo(upW, upH)
+            val keep = ai; ai = 0f
+            runEnhance(enhOes, oesTex, true, stM, rotFallback, upW, upH, zoomD, fR!!)
+            ai = keep
+        }
         drawDisplay()
         drawEncoder()
     }
@@ -175,7 +186,8 @@ class Pipeline(private val onReady: (SurfaceTexture) -> Unit, private val onFram
     private fun ensureTargets() {
         val a = fA
         if (a != null && a.w == upW && a.h == upH) return
-        listOf(fA, fB, fQ, fE).forEach { it?.release() }
+        listOf(fA, fB, fQ, fE, fR).forEach { it?.release() }
+        fR = null
         fA = Fbo(upW, upH)
         fB = Fbo(upW, upH)
         fQ = Fbo(max(1, upW / 4), max(1, upH / 4))
@@ -216,7 +228,7 @@ class Pipeline(private val onReady: (SurfaceTexture) -> Unit, private val onFram
         p.f("uOn", ai)
         p.f3("uGain", a.gain[0], a.gain[1], a.gain[2])
         p.f3("uLevels", a.black, a.white, a.gamma)
-        p.f("uVib", a.vib)
+        p.f("uVib", a.vib * amt)
         drawTriangle()
     }
 
@@ -237,10 +249,11 @@ class Pipeline(private val onReady: (SurfaceTexture) -> Unit, private val onFram
         detail.f2("uTexel", 1f / src.w, 1f / src.h)
         detail.f2("uBlurTexel", 1f / blur.w, 1f / blur.h)
         detail.f("uOn", ai)
-        detail.f("uSharp", a.sharpFor(zoom))
+        detail.f("uSharp", a.sharpFor(zoom) * amt)
         detail.f("uDenoise", a.denoiseFor(zoom))
-        detail.f("uClarity", a.clarity)
-        detail.f("uShadow", a.shadow)
+        detail.f("uClarity", a.clarity * amt)
+        detail.f("uShadow", a.shadow * amt)
+        detail.f("uHigh", a.high * amt)
         detail.i("uFlip", if (flip) 1 else 0)
         drawTriangle()
     }
@@ -283,6 +296,15 @@ class Pipeline(private val onReady: (SurfaceTexture) -> Unit, private val onFram
         disp.i("uMirror", if (mirror) 1 else 0)
         disp.f("uVeil", veil)
         disp.f("uFlash", flash)
+        val split = splitX
+        val raw = fR
+        if (split >= 0f && raw != null) {
+            disp.tex("uRaw", 2, raw.tex)
+            disp.f("uSplit", split)
+        } else {
+            disp.tex("uRaw", 2, b.tex)
+            disp.f("uSplit", -1f)
+        }
         val g = glass
         val n = min(4, g.size / 6)
         disp.i("uCount", n)
@@ -403,7 +425,7 @@ class Pipeline(private val onReady: (SurfaceTexture) -> Unit, private val onFram
         handler.post {
             recorder?.let { it.finish() }
             recorder = null
-            listOf(fA, fB, fQ, fE, fS).forEach { it?.release() }
+            listOf(fA, fB, fQ, fE, fS, fR).forEach { it?.release() }
             displaySurface?.let { egl.makeIdle(); egl.destroy(it) }
             st?.release()
             egl.release()

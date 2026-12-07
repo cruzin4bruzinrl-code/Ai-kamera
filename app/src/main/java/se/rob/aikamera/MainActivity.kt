@@ -82,6 +82,8 @@ class MainActivity : Activity() {
             }
         }
 
+        setAiLevel(getSharedPreferences("k", MODE_PRIVATE).getInt("ai", 1))
+
         Thread {
             val r = Updater.check()
             if (r != null) runOnUiThread { pendingUpdate = r; hud.setUpdate(true) }
@@ -143,6 +145,12 @@ class MainActivity : Activity() {
             onError = { msg -> runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() } })
     }
 
+    private fun setAiLevel(l: Int) {
+        hud.setAiLevel(l)
+        pipeline.aiTarget = if (l > 0) 1f else 0f
+        pipeline.amount = if (l == 2) 1.6f else 1f
+    }
+
     private fun applyZoom(z: Float) {
         val digital = cam.setZoom(z)
         pipeline.digitalZoom = max(1f, digital)
@@ -165,13 +173,13 @@ class MainActivity : Activity() {
         override fun zoom(z: Float) = applyZoom(z)
 
         override fun aiToggle() {
-            val on = !hud.aiOn
-            hud.setAi(on)
-            pipeline.aiTarget = if (on) 1f else 0f
+            val l = when (hud.aiLevel) { 1 -> 2; 2 -> 0; else -> 1 }
+            setAiLevel(l)
+            getSharedPreferences("k", MODE_PRIVATE).edit().putInt("ai", l).apply()
         }
 
-        override fun compare(on: Boolean) {
-            pipeline.aiTarget = if (on || !hud.aiOn) 0f else 1f
+        override fun compare(x: Float) {
+            pipeline.splitX = if (hud.aiOn) x else -1f
         }
 
         override fun focus(nx: Float, ny: Float) {

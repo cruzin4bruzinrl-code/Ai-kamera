@@ -21,7 +21,8 @@ class Analyzer {
     var vib = 0.14f; private set
     var night = 0f; private set
     var shadow = 0.25f; private set
-    var clarity = 0.18f; private set
+    var clarity = 0.45f; private set
+    var high = 0.5f; private set
 
     private val tGain = floatArrayOf(1f, 1f, 1f)
     private var tBlack = 0f
@@ -72,7 +73,7 @@ class Analyzer {
         tWhite = (p99 + 0.03f).coerceIn(0.82f, 1f)
         val mid = ((p50 - tBlack) / (tWhite - tBlack)).coerceIn(0.05f, 0.95f)
         val g = (ln(0.44f) / ln(mid)).coerceIn(0.78f, 1.22f)
-        tGamma = 1f + (g - 1f) * 0.55f
+        tGamma = 1f + (g - 1f) * 0.8f
         tNight = smooth(0.2f, 0.05f, mean)
 
         val now = System.nanoTime()
@@ -85,14 +86,15 @@ class Analyzer {
         white += (tWhite - white) * k
         gamma += (tGamma - gamma) * k
         night += (tNight - night) * k
-        shadow = 0.22f + 0.35f * night
-        clarity = 0.2f - 0.1f * night
-        vib = 0.14f - 0.06f * night
+        shadow = 0.55f + 0.35f * night
+        clarity = 0.45f - 0.18f * night
+        vib = 0.30f - 0.10f * night
+        high = 0.5f
     }
 
     fun sharpFor(totalZoom: Float): Float {
         val z = log2(max(totalZoom, 1f))
-        return ((0.42f + 0.22f * z) * (1f - 0.45f * night)).coerceIn(0f, 1.1f)
+        return ((0.8f + 0.25f * z) * (1f - 0.4f * night)).coerceIn(0f, 1.6f)
     }
 
     fun denoiseFor(totalZoom: Float): Float {
