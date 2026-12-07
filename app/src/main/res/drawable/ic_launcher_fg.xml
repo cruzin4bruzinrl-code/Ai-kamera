@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- lens ring -->
+    <path android:fillColor="#00000000" android:strokeColor="#F4F6F8" android:strokeWidth="4"
+        android:pathData="M54,32a22,22 0,1 1,0 44a22,22 0,1 1,0 -44z" />
+    <!-- inner glass -->
+    <path android:fillColor="#7FD3C8"
+        android:pathData="M54,42a12,12 0,1 1,0 24a12,12 0,1 1,0 -24z" />
+    <!-- AI spark -->
+    <path android:fillColor="#F4F6F8"
+        android:pathData="M72,26 L74.2,31.8 L80,34 L74.2,36.2 L72,42 L69.8,36.2 L64,34 L69.8,31.8 Z" />
+</vector>
