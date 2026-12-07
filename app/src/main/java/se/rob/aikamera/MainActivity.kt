@@ -83,6 +83,7 @@ class MainActivity : Activity() {
         }
 
         setAiLevel(getSharedPreferences("k", MODE_PRIVATE).getInt("ai", 1))
+        SuperRes.preload(this)
 
         Thread {
             val r = Updater.check()
@@ -232,7 +233,14 @@ class MainActivity : Activity() {
                 runOnUiThread { hud.setBusy(false); Toast.makeText(this, "Bilden kunde inte tas", Toast.LENGTH_SHORT).show() }
                 return@takeBurst
             }
-            pipeline.processBurst(frames, zoom) { bmp -> Thread {
+            val total = pipeline.totalZoom
+            val useAi = hud.aiOn && total >= 2f && !(total in 2.9f..3.4f)
+            pipeline.processBurst(frames, zoom) { merged -> Thread {
+                // Beyond the optical zoom the picture is upscaled; the neural network rebuilds the detail.
+                val bmp = if (useAi && merged != null) {
+                    (try { SuperRes.enhance(this, merged) } catch (_: Throwable) { null })
+                        ?.also { merged.recycle() } ?: merged
+                } else merged
                 val uri = bmp?.let { Store.saveJpeg(this, it) }
                 val small = bmp?.let { Bitmap.createScaledBitmap(it, 160, max(1, 160 * it.height / it.width), true) }
                 bmp?.recycle()

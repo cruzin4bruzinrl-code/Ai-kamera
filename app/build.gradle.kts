@@ -15,6 +15,7 @@ android {
         targetSdk = 35
         versionCode = runNumber
         versionName = "0.1.$runNumber"
+        ndk { abiFilters += listOf("arm64-v8a") }
         buildConfigField("String", "UPDATE_REPO", "\"cruzin4bruzinrl-code/Ai-kamera\"")
     }
 
@@ -52,4 +53,5 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 }
