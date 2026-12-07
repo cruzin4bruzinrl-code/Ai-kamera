@@ -15,7 +15,7 @@ android {
         targetSdk = 35
         versionCode = runNumber
         versionName = "0.1.$runNumber"
-        buildConfigField("String", "UPDATE_REPO", "\"cruzin4bruzinrl-code/ai-kamera\"")
+        buildConfigField("String", "UPDATE_REPO", "\"cruzin4bruzinrl-code/Ai-kamera\"")
     }
 
     signingConfigs {
