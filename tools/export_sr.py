@@ -28,6 +28,8 @@ class SRVGGNetCompact(nn.Module):
 
 
 out_path = sys.argv[1]
+import os
+os.makedirs(os.path.dirname(out_path), exist_ok=True)
 urllib.request.urlretrieve(URL, "w.pth")
 sd = torch.load("w.pth", map_location="cpu")
 sd = sd.get("params_ema", sd.get("params", sd))
